@@ -36,7 +36,7 @@ my_data_science_project/
 ### 🔹 Modular Python Libraries
 
 #### `config.py` (The Director)
-- **What it does:** Houses all constant configurations, folder paths, data split ratios (`TEST_SIZE`), and random state seeds (`RANDOM_STATE`). It also automatically checks and builds missing runtime directories (`data/`, `models/`, `outputs/`) when initialized.
+- **What it does:** Houses all constant configurations, folder paths, data split ratios (`TEST_SIZE`), and random state seeds (`RANDOM_STATE`). It also provides an `ensure_dirs()` function that builds the missing runtime directories (`data/`, `models/`, `outputs/`) when the pipeline starts.
 
 #### `data_utils.py` (The Data Engineer)
 - **What it does:** Contains automated algorithms dedicated to data loading, robust missing value imputation (imputing numeric features with the **median** to safeguard against outliers, and categorical features with the **mode**), feature engineering, and automated Exploratory Data Analysis (EDA).
@@ -55,7 +55,7 @@ my_data_science_project/
 
 This template is not just a folder of scripts — it mirrors the industry-standard **CRISP-DM lifecycle** (Cross-Industry Standard Process for Data Mining). Here is how each stage maps to the codebase:
 
-### Stage 1 — Data Ingestion (`data_utils.load_and_preprocess_data`)
+### Stage 1 — Data Ingestion (`data_utils.load_data`)
 Raw data is rarely clean. The pipeline reads any CSV file into a `pandas.DataFrame`, the universal in-memory table structure of Python data science. If no dataset is provided, `main.py` synthesizes one so you can validate the plumbing before committing real data.
 
 ### Stage 2 — Data Cleaning & Imputation
@@ -66,13 +66,15 @@ Real-world datasets contain **missing values (NaN)**, and most ML algorithms cra
 | Numeric | **Median** | The median is robust against extreme outliers (a single billionaire doesn't skew "typical income" the way the mean would). |
 | Categorical | **Mode** | The most frequent category is the safest neutral guess for discrete labels. |
 
+> 🔒 **No data leakage:** imputation (and one-hot encoding of categorical features) lives *inside* the model pipeline (`model_utils.build_preprocessor`), so the medians/modes are computed from the **training split only** and merely applied to the test split. Computing them from the full dataset would leak test-set information into training and inflate your metrics.
+
 ### Stage 3 — Exploratory Data Analysis / EDA (`data_utils.perform_eda`)
 Before modeling, you must *understand* your data. The pipeline automatically produces:
 - `outputs/descriptive_statistics.csv` — count, mean, std, min/max, and quartiles for every feature.
 - `outputs/correlation_matrix.png` — a heatmap showing which features move together. Strong correlation with the target suggests predictive power; strong correlation *between* features (multicollinearity) suggests redundancy.
 
 ### Stage 4 — Train/Test Split
-The dataset is split (controlled by `TEST_SIZE` in `config.py`) into a **training set** the model learns from and a **held-out test set** it has never seen. Evaluating on unseen data is the only honest measure of generalization — testing on training data just rewards memorization (**overfitting**). The `RANDOM_STATE` seed makes the split reproducible so results are comparable across runs.
+The dataset is split (controlled by `TEST_SIZE` in `config.py`) into a **training set** the model learns from and a **held-out test set** it has never seen. Evaluating on unseen data is the only honest measure of generalization — testing on training data just rewards memorization (**overfitting**). The `RANDOM_STATE` seed makes the split reproducible so results are comparable across runs. For classification tasks the split is **stratified**, meaning each class keeps the same proportion in both splits — so a rare minority class can't accidentally vanish from the test set.
 
 ### Stage 5 — Model Training (`model_utils`)
 The default learner is a **Random Forest** — an *ensemble* of many decision trees, each trained on a random subset of rows and features, whose votes are averaged. Why it's a great default:
@@ -85,7 +87,13 @@ The default learner is a **Random Forest** — an *ensemble* of many decision tr
 Choosing the right metric matters as much as choosing the right model. A key subtlety: for **imbalanced classification** (e.g., 99% negative / 1% positive), Accuracy is misleading — a model that always predicts "negative" scores 99%. That's why the pipeline also emits Precision, Recall, F1-Score, and a Confusion Matrix. See [Section 5](#-5-understanding-your-pipeline-performance-targets) for the full metric guide.
 
 ### Stage 7 — Model Serialization (`model_utils.save_model`)
-The trained model is persisted as a `.joblib` binary in `models/`. Serialization means you train **once** and reuse the model for predictions later (in an API, a batch job, or a demo) without retraining — which is the essence of deploying ML to production.
+The trained model is persisted as a `.joblib` binary in `models/`. Crucially, what gets saved is the **entire pipeline** — imputation, one-hot encoding, *and* the Random Forest — so you can load it later and call `.predict()` directly on new raw data without re-implementing the preprocessing. Train **once**, reuse anywhere (an API, a batch job, or a demo) — which is the essence of deploying ML to production:
+
+```python
+import joblib, pandas as pd
+model = joblib.load('models/random_forest_regression_v1.joblib')
+predictions = model.predict(pd.read_csv('data/new_unseen_rows.csv'))
+```
 
 ---
 
@@ -137,7 +145,8 @@ main.run_pipeline(task_type='classification')
 # Mode B: Run the pipeline using your own custom CSV dataset
 # 1. Drag and drop your custom dataset into Colab's file navigator on the left menu.
 # 2. Call the execution function pointing directly to your file:
-# main.run_pipeline(task_type='regression', custom_data_path='data/my_actual_dataset.csv')
+# main.run_pipeline(task_type='regression', custom_data_path='data/my_actual_dataset.csv',
+#                   target_column='price')   # name your CSV's label column here
 ```
 
 ### 📍 Step 3.5: Render Pipeline Visualizations and Statistics Inline
@@ -164,7 +173,7 @@ display(summary_table)
 
 ```python
 from google.colab import files
-files.download('models/regression_model.joblib')   # downloads to your computer
+files.download('models/random_forest_regression_v1.joblib')   # downloads to your computer
 ```
 
 **💾 Persist data with Google Drive.** For datasets and results that must survive between sessions, mount your Drive and read/write through it:
